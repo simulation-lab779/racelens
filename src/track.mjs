@@ -2,6 +2,12 @@ import { progressAt } from './engine.mjs';
 import { runnerLabel } from './catalog.mjs';
 
 export const FRAME_COLORS = ['','#f1efe5','#333b37','#d55648','#4d79b8','#ddbd4a','#40916b','#e28e43','#d38ea7'];
+function trackOrder(runners, seconds) {
+  return runners.map(horse=>({horse, progress:progressAt(horse,seconds)}))
+    .sort((a,b)=>b.progress-a.progress ||
+      (a.progress===1?a.horse.rank-b.horse.rank:a.horse.number-b.horse.number));
+}
+
 export class RaceTrack {
   constructor(canvas, onTick, onFinish) {
     this.canvas=canvas; this.ctx=canvas.getContext('2d');
@@ -46,7 +52,7 @@ export class RaceTrack {
   }
   report() {
     if(!this.runners.length)return;
-    const order=this.runners.slice().sort((a,b)=>progressAt(b,this.seconds)-progressAt(a,this.seconds)||a.rank-b.rank);
+    const order=trackOrder(this.runners,this.seconds).map(entry=>entry.horse);
     this.onTick({seconds:this.seconds,progress:this.seconds/Math.max(...this.runners.map(h=>h.time)),order,running:this.running});
   }
 
@@ -56,6 +62,12 @@ export class RaceTrack {
     this.canvas.width=Math.max(1,rect.width*dpr);this.canvas.height=Math.max(1,rect.height*dpr);
     const c=this.ctx;c.setTransform(this.canvas.width/1000,0,0,this.canvas.height/510,0,0);
     c.clearRect(0,0,1000,510);
+    const order=trackOrder(this.runners,this.seconds);
+    const remaining=Math.max(0,Math.round((1-order[0].progress)*this.race.distance));
+    if(this.race.id==='japan-cup-2026' && remaining<=525) {
+      this.drawStraight(c,order,remaining);
+      return;
+    }
     c.fillStyle='#163e31';c.fillRect(0,0,1000,510);
     // Grass stripes, original vector stadium, and an abstract one-lap course.
     for(let x=-500;x<1400;x+=100){c.fillStyle='#ffffff02';c.beginPath();c.moveTo(x,0);c.lineTo(x+75,0);c.lineTo(x+575,510);c.lineTo(x+500,510);c.fill();}
@@ -91,9 +103,48 @@ export class RaceTrack {
     c.restore();
     c.fillStyle='#aac09d';c.textAlign='left';c.font='10px sans-serif';c.fillText('コース模式図 / 距離・コーナー形状は実コースを再現していません',26,29);
     c.textAlign='right';c.fillText(this.race.direction==='left'?'← LEFT-HANDED':'RIGHT-HANDED →',974,29);
-    const leading=this.runners.slice().sort((a,b)=>progressAt(b,this.seconds)-progressAt(a,this.seconds)||a.rank-b.rank)[0];
-    const remaining=Math.max(0,Math.round((1-progressAt(leading,this.seconds))*this.race.distance));
     c.textAlign='left';c.fillStyle='#d4ddbd';c.font='12px sans-serif';c.fillText(this.seconds===0?'READY TO RACE':this.done?'FINISHED':remaining<=600?'FINAL STRETCH':'RACE IN PROGRESS',28,477);
     c.textAlign='right';c.font='bold 22px sans-serif';c.fillStyle='#f1ead1';c.fillText(`残り ${remaining.toLocaleString()}m`,972,478);
+  }
+
+  drawStraight(c,order,remaining) {
+    const finishX=103, scale=1.4;
+    c.fillStyle='#132e28';c.fillRect(0,0,1000,510);
+    c.textAlign='left';c.fillStyle='#f3d898';c.font='bold 22px sans-serif';
+    c.fillText(this.done?'仮想レース結果':'東京・最後の直線',24,38);
+    c.font='12px sans-serif';c.fillStyle='#c5d4b9';c.fillText('先頭5頭と応援馬の位置',26,59);
+    c.textAlign='right';c.font='bold 24px sans-serif';c.fillStyle='#f4eed5';
+    c.fillText(remaining?`残り ${remaining}m`:'GOAL',974,43);
+
+    c.fillStyle='#2e5640';c.fillRect(0,86,1000,355);
+    for(let meters=0;meters<=500;meters+=100) {
+      const x=finishX+meters*scale;
+      c.fillStyle=meters%200===0?'#466b4b':'#3d6146';
+      if(meters>0)c.fillRect(x,86,100*scale,355);
+      c.fillStyle='#e2ead588';c.fillRect(x,86,meters===0?4:1,355);
+      c.textAlign='center';c.font='bold 12px sans-serif';
+      c.fillStyle=meters===0?'#f3d898':'#c5d4b9';c.fillText(meters===0?'GOAL':`${meters}m`,x,467);
+    }
+    for(let y=90;y<437;y+=8) {
+      for(let col=0;col<2;col++) {
+        c.fillStyle=((y-90)/8+col)%2?'#f3ebcc':'#21392d';
+        c.fillRect(finishX-8+col*8,y,8,8);
+      }
+    }
+
+    const shown=order.filter(({horse},index)=>index<5||horse.number===this.selected);
+    shown.forEach(({horse,progress},index)=>{
+      const x=Math.min(915,finishX+(1-progress)*this.race.distance*scale);
+      const y=120+index*53, isPick=horse.number===this.selected;
+      c.fillStyle=isPick?'#f4cf7750':'#ffffff12';c.fillRect(25,y+21,950,1);
+      c.fillStyle=FRAME_COLORS[horse.frame]||'#647e73';
+      c.strokeStyle=isPick?'#ffe494':'#e4e9ce';c.lineWidth=isPick?3:1;
+      c.beginPath();c.roundRect(x-16,y-15,32,27,6);c.fill();c.stroke();
+      c.textAlign='center';c.fillStyle=[1,5].includes(horse.frame)?'#28362b':'#fff';
+      c.font='bold 15px sans-serif';c.fillText(runnerLabel(this.race,horse.number),x,y+4);
+      c.textAlign='left';c.fillStyle=isPick?'#fff0b3':'#f1f3df';c.font=isPick?'bold 17px sans-serif':'15px sans-serif';
+      const label=horse.name+(isPick?' ★':'');
+      c.fillText(label,Math.min(x+25,973-c.measureText(label).width),y+4);
+    });
   }
 }
