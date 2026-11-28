@@ -8,17 +8,22 @@ function catalogDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0,10)!==value) throw new Error('開催日が不正です');
 }
 
+function catalogTimestamp(value) {
+  return typeof value === 'string' && /(Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
+}
+
 export function validateCatalog(input, now = new Date()) {
   if (!input || input.schemaVersion !== 1) throw new Error('配信データの形式が未対応です');
-  const stamp = Date.parse(input.checkedAt);
-  if (typeof input.checkedAt !== 'string' || !/(Z|[+-]\d{2}:\d{2})$/.test(input.checkedAt) || !Number.isFinite(stamp) || stamp > now.getTime()+300000) throw new Error('確認日時が不正、または未来になっています');
+  const stamp = catalogTimestamp(input.checkedAt);
+  if (!Number.isFinite(stamp) || stamp > now.getTime()+300000) throw new Error('確認日時が不正、または未来になっています');
   if (!Array.isArray(input.races) || input.races.length > 30 || !Array.isArray(input.schedule) || !input.schedule.length || input.schedule.length > 40) throw new Error('配信レース数が不正です');
   const ids = new Set();
   for (const race of input.races) {
     validateRace(race);
     if (ids.has(race.id) || race.mode!=='upcoming' || race.grade!=='GⅠ') throw new Error('GⅠ配信レースのID・分類が不正です');
     if (!['registered','declared'].includes(race.entryStatus) || !['temporary','official'].includes(race.numberStatus)) throw new Error('出走・枠順の確認状態が必要です');
-    if (race.checkedAt!==input.checkedAt || race.ratingAsOf>japanDate(new Date(stamp))) throw new Error('資料公表日・確認日時を確認してください');
+    const raceStamp = catalogTimestamp(race.checkedAt);
+    if (!Number.isFinite(raceStamp) || raceStamp > stamp || race.ratingAsOf > japanDate(new Date(raceStamp))) throw new Error('資料公表日・確認日時を確認してください');
     if (race.entryStatus==='declared' && race.horses.some(h=>!h.jockey.trim() || h.jockey==='未確認')) throw new Error('出走確定には騎手の確認が必要です');
     ids.add(race.id);
   }
@@ -27,6 +32,7 @@ export function validateCatalog(input, now = new Date()) {
     catalogDate(item.date);
     for(const key of ['id','name','venue']) if(typeof item[key]!=='string'||!item[key].trim()||item[key].length>100) throw new Error('日程が不正です');
     if(scheduled.has(item.id)||!Number.isInteger(item.distance)||item.distance<1000||item.distance>3600) throw new Error('日程の重複・距離を確認してください');
+    if (item.postTime !== undefined && (typeof item.postTime !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.postTime))) throw new Error('発走時刻が不正です');
     if (!['http:','https:'].includes(new URL(item.url).protocol)) throw new Error('日程の出典URLが不正です');
     scheduled.add(item.id);
   }
