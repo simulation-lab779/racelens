@@ -28,7 +28,8 @@ async function boot() {
   const execute=new AsyncFunction('document','window','localStorage','location','ResizeObserver','requestAnimationFrame','cancelAnimationFrame','matchMedia','setTimeout','clearTimeout',code);
   await execute(document,{devicePixelRatio:1,scrollTo(){}},{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
     {protocol:'file:'},class{observe(){}},()=>1,()=>{},()=>({matches:true}),()=>1,()=>{});
-  return {nodes,storage,async select(id){await listeners.get('click')({target:{closest:()=>({dataset:{race:id}})}});}};
+  const click=dataset=>listeners.get('click')({target:{closest:()=>({dataset})}});
+  return {nodes,storage,click,select:id=>click({race:id})};
 }
 
 test('実アプリの起動・当年GⅠ・観戦ゴール・ノート・過去結果がつながる',async()=>{
@@ -67,4 +68,24 @@ test('画面の脚質変更から再計算すると仮説を保存できる',asy
   const n=JSON.parse(app.storage.get('racelens.replay.v2')).notes[0];
   assert.equal(n.race.horses.find(h=>h.number===2).style,'leader');
   assert.equal(n.settings.pace,1);
+});
+
+
+test('ジャパンカップの応援馬、ペース比較、ゴール表示がつながる',async()=>{
+  const app=await boot(),el=id=>app.nodes.get(id);
+  await app.select('japan-cup-2026');
+  assert.match(el('selection-label').textContent,/16 ダノンデサイル/);
+  assert.match(el('quick-picks').innerHTML,/C\.ルメール/);
+  assert.match(el('forecast-rows').innerHTML,/エシカルダイヤモンド/);
+  await el('compare-pace').onclick();
+  assert.equal(el('pace-result').hidden,false);
+  assert.equal((el('pace-result').innerHTML.match(/data-watch-pace=/g)??[]).length,3);
+  await app.click({pick:'3'});
+  assert.match(el('pace-summary').textContent,/メイショウタバル/);
+  await app.click({watchPace:'1'});
+  assert.match(el('simulation-finish').innerHTML,/全18頭の着順/);
+  assert.match(el('simulation-finish').innerHTML,/応援馬 メイショウタバル は\d+着/);
+  assert.equal(el('pace-result').hidden,false);
+  el('pace').listeners.get('change')();
+  assert.equal(el('pace-result').hidden,true);
 });
