@@ -1,6 +1,6 @@
 {
   "name": "racelens-replay",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Upcoming real G1 race simulation with source timestamps and reproducible forecasts.",
