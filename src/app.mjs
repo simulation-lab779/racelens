@@ -1,6 +1,6 @@
 import { RACES } from './data/races.mjs';
 import { RESULTS } from './data/results.mjs';
-import { STYLES, DEFAULT_SETTINGS, MODEL_VERSION, validateRace, validateSettings, runMonteCarlo, simulateRace, comparePrediction, settleVirtualTicket } from './engine.mjs';
+import { STYLES, DEFAULT_SETTINGS, MODEL_VERSION, validateRace, validateSettings, runMonteCarlo, simulateRace, progressAt, comparePrediction, settleVirtualTicket } from './engine.mjs';
 import { RaceTrack, FRAME_COLORS } from './track.mjs';
 import { CURRENT_CATALOG } from './data/current.mjs';
 import { validateCatalog, nextScheduled, defaultRaceId, raceFreshness, runnerLabel, compareCatalog, fetchCatalog, japanDate } from './catalog.mjs';
@@ -16,7 +16,13 @@ let working=copy(RACES[0]);
 let settings={...DEFAULT_SETTINGS};
 let excluded=new Set(),selected=3,prediction=[],runIndex=0,dirty=false,busy=false;
 let lastRace=null,lastSettings=null,lastComment='',toastTimeout,notes=[],seen=new Set();
-let customRace=null,answerVisible=false;
+let customRace=null,answerVisible=false,paceForecasts=null;
+const jcPicks=[16,6,3,4];
+const paceScenarios=[
+  { value:-1, label:'スロー', description:'前が脚を残す' },
+  { value:0, label:'平均', description:'補正なし' },
+  { value:1, label:'ハイ', description:'差し馬に展開が向く' }
+];
 
 try {
   const saved=JSON.parse(localStorage.getItem(storageKey)||'null');
@@ -55,7 +61,7 @@ function renderLatest() {
   const next=nextScheduled(catalog),today=japanDate();
   const ready=catalog.races.find(r=>r.id===next?.id);
   $('latest-title').textContent=next?`${next.date.slice(5).replace('-','/')} ${next.name}`:'次のGⅠデータを待っています';
-  $('latest-detail').textContent=next?`${next.venue}・芝${next.distance.toLocaleString()}m / ${ready?'登録データを収録':'出走データはまだ収録していません'}`:'収録した開催日をすべて経過しました。出典を確認して新しいレースを追加できます。';
+  $('latest-detail').textContent=next?`${next.venue}・芝${next.distance.toLocaleString()}m${next.postTime?' / '+next.postTime+' 発走':''} / ${ready?.entryStatus==='declared'?`確定枠順 ${ready.horses.length}頭`:ready?'登録データを収録':'出走データはまだ収録していません'}`:'収録した開催日をすべて経過しました。出典を確認して新しいレースを追加できます。';
   $('catalog-time').textContent=`出典確認：${checkedTime(catalog.checkedAt)}`;
   $('open-current').hidden=!ready;$('open-current').dataset.race=ready?.id??'';
   $('schedule').innerHTML=catalog.schedule.filter(r=>r.date>=today).map(r=>`<div class="schedule-item"><span>${escapeHtml(r.date.slice(5).replace('-','/'))}</span><strong>${escapeHtml(r.name)}</strong><small>${escapeHtml(r.venue)} ${r.distance}m</small>${catalog.races.some(x=>x.id===r.id)?`<button class="text-btn" data-race="${escapeHtml(r.id)}">シミュレーション →</button>`:`<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer">日程のみ・出典 ↗</a>`}</div>`).join('');
@@ -117,7 +123,7 @@ function activeRace() {
 }
 
 function markDirty() {
-  dirty=true;track.pause();$('play').textContent='▶ 再計算して発走';
+  dirty=true;paceForecasts=null;renderPaceComparison();track.pause();$('play').textContent='▶ 再計算して発走';
   $('fresh-state').textContent='変更あり・未計算';$('fresh-state').classList.add('stale');
   $('scrubber').disabled=true;
   $('race-commentary').textContent='設定を変更しました。再計算すると新しい予想に切り替わります。';
@@ -129,18 +135,25 @@ const track=new RaceTrack($('track'),state=>{
   $('scrubber').value=Math.round(state.progress*1000);
   const min=Math.floor(state.seconds/60),sec=Math.floor(state.seconds%60);
   $('play-time').textContent=`${min}:${String(sec).padStart(2,'0')}`;
-  $('live-order').innerHTML=state.order.slice(0,5).map((h,i)=>`<span class="live-chip"><small>${i+1}</small>${numberBadge(h)} ${escapeHtml(h.name)}</span>`).join('');
+  $('live-order').innerHTML=state.seconds===0
+    ? '<span class="live-chip">発走後に先頭5頭を表示</span>'
+    : state.order.slice(0,5).map((h,i)=>`<span class="live-chip"><small>${i+1}</small>${numberBadge(h)} ${escapeHtml(h.name)}</span>`).join('');
   if(!dirty && state.seconds>0) {
-    const leader=state.order[0],remain=Math.max(0,Math.round((1-state.progress)*lastRace.distance));
-    const message=state.progress>=1?`${leader.name}が1着でゴール！ これは今回のシミュレーション結果です。`:
-      remain<=600?`残り${Math.ceil(remain/100)*100}m。${leader.name}が先頭、最後の直線へ。`:
-      `${leader.name}が先頭。あなたの本命は${state.order.findIndex(h=>h.number===selected)+1}番手。`;
+    const leader=state.order[0],pickRank=state.order.findIndex(h=>h.number===selected)+1;
+    const remain=Math.round((1-progressAt(leader,state.seconds))*lastRace.distance);
+    const pickText=pickRank===1?'応援馬が先頭！':`応援馬は${pickRank}番手。`;
+    const message=remain===0?`${leader.name}が先頭でゴール！`:
+      remain<=600?`残り約${Math.ceil(remain/100)*100}m。${leader.name}が先頭。${pickText}`:
+      `${leader.name}が先頭。${pickText}`;
     if(message!==lastComment){$('race-commentary').textContent=message;lastComment=message;}
   }
 },runners=>{
   $('play').textContent='▶ もう一度見る';
   $('simulation-finish').hidden=false;
-  $('simulation-finish').innerHTML=`<div class="finish-caption">SIMULATED FINISH / 今回の仮想着順</div><div class="finish-podium">${runners.slice(0,3).map((h,i)=>`<div><small>${i+1}着</small><strong>${numberBadge(h)} ${escapeHtml(h.name)}</strong></div>`).join('')}</div><p>あなたの本命：${runners.find(h=>h.number===selected)?.rank??'—'}着。同じ条件でも、別の展開では結果が変わります。</p>`;
+  const winner=runners[0], pick=runners.find(h=>h.number===selected);
+  const hundredths=Math.round(winner.time*100);
+  const clock=`${Math.floor(hundredths/6000)}:${((hundredths%6000)/100).toFixed(2).padStart(5,'0')}`;
+  $('simulation-finish').innerHTML=`<div class="finish-caption">SIMULATED FINISH / 今回の仮想着順</div><div class="finish-podium">${runners.slice(0,3).map((h,i)=>`<div><small>${i+1}着</small><strong>${numberBadge(h)} ${escapeHtml(h.name)}</strong><small>${i===0?clock:`+${(h.time-winner.time).toFixed(2)}秒`}</small></div>`).join('')}</div><p>${pick?`応援馬 ${escapeHtml(pick.name)} は${pick.rank}着。` : ''} 優勝タイムと着差はシミュレーション値です。</p><details class="finish-all"><summary>全${runners.length}頭の着順を見る</summary><ol>${runners.map(h=>`<li>${numberBadge(h)} ${escapeHtml(h.name)}${h.rank>1?` <small>+${(h.time-winner.time).toFixed(2)}秒</small>`:''}</li>`).join('')}</ol></details>`;
 });
 
 function renderRaceTabs() {
@@ -154,7 +167,12 @@ function renderPicks() {
   $('pick').innerHTML=horses.map(h=>`<option value="${h.number}" ${h.number===selected?'selected':''}>${runnerLabel(working,h.number)} ${escapeHtml(h.name)}</option>`).join('');
   const horse=working.horses.find(h=>h.number===selected);
   $('selection-label').textContent=horse?`YOUR PICK  ${runnerLabel(working,horse.number)} ${horse.name}`:'応援馬を選択してください';
+  const shortcuts=working.id==='japan-cup-2026'
+    ? jcPicks.map(number=>horses.find(h=>h.number===number)).filter(Boolean):[];
+  $('quick-picks').hidden=!shortcuts.length;
+  $('quick-picks').innerHTML=shortcuts.map(h=>`<button class="quick-pick" data-pick="${h.number}" aria-pressed="${h.number===selected}" title="${escapeHtml(h.name)}">${numberBadge(h)} ${escapeHtml(h.jockey)}</button>`).join('');
   track.selected=selected;track.draw();
+  renderPaceComparison();
 }
 
 function renderTable() {
@@ -168,6 +186,23 @@ function renderTable() {
   }).join('');
   const missing=prediction.filter(h=>h.imputed);
   $('missing-note').textContent=missing.length?`公表値なし：${missing.map(h=>h.name).join('・')}。基礎値を中央値で仮置きし、不確実性を広げています。`:'事前レーティングの今年値または前年値を全頭で確認済み。';
+}
+
+function renderPaceComparison() {
+  const result=$('pace-result');
+  result.hidden=!paceForecasts;
+  if(!paceForecasts) {
+    result.innerHTML='';
+    $('pace-summary').textContent='応援馬の1着率と3着内率を、同じ条件・乱数で比較します。';
+    return;
+  }
+  const horse=lastRace.horses.find(h=>h.number===selected);
+  $('pace-summary').textContent=`${horse.name} ／ 各${lastSettings.trials.toLocaleString()}回 ／ シード ${lastSettings.seed}`;
+  result.innerHTML=paceForecasts.map(({value,label,description,rows})=>{
+    const pick=rows.find(h=>h.number===selected);
+    const leader=rows[0];
+    return `<article class="pace-card ${value===lastSettings.pace?'active':''}"><h3>${label}</h3><p>${description}</p><strong>${pick.winRate.toFixed(1)}<small>% 1着</small></strong><div class="bar" aria-hidden="true"><i style="width:${pick.winRate}%"></i></div><p>${pick.top3Rate.toFixed(1)}% 3着内</p><p class="pace-leader">モデル首位 <b>${numberBadge(leader)} ${escapeHtml(leader.name)}</b></p><button class="btn light" data-watch-pace="${value}">このペースで観戦 ↑</button></article>`;
+  }).join('');
 }
 
 function renderInsights() {
@@ -193,7 +228,7 @@ async function recalculate() {
     // Calculation is synchronous so edits cannot race against a pending snapshot.
     const next=runMonteCarlo(race,nextSettings);
     settings=nextSettings;prediction=next;lastRace=copy(race);lastSettings=copy(settings);
-    dirty=false;runIndex=0;
+    dirty=false;runIndex=0;paceForecasts=null;
     $('fresh-state').textContent='計算済み';$('fresh-state').classList.remove('stale');$('scrubber').disabled=false;
     renderPicks();renderTable();renderInsights();prepareReplay();
     $('race-meta').textContent=`${working.date} / ${working.venue} ${working.distance}m`;
@@ -207,8 +242,9 @@ async function recalculate() {
 async function selectRace(id) {
   const race=availableRaces().find(r=>r.id===id);
   if(!race)return;
-  working=copy(race);excluded=new Set();selected=working.horses[0].number;
-  settings={...DEFAULT_SETTINGS,seed:Number(race.date.replaceAll('-','')),going:race.officialGoing==='重'?2:0};
+  working=copy(race);excluded=new Set();
+  selected=race.id==='japan-cup-2026'?jcPicks[0]:working.horses[0].number;
+  settings={...DEFAULT_SETTINGS,seed:Number(race.date.replaceAll('-','')),going:race.officialGoing==='重'?2:race.officialGoing==='稍重'?1:0};
   applySettings();renderRaceTabs();await recalculate();
 }
 
@@ -255,6 +291,15 @@ document.addEventListener('click',async event=>{
   if(button.dataset.tab)navigate(button.dataset.tab);
   if(button.dataset.race)await selectRace(button.dataset.race);
   if(button.dataset.pick){selected=Number(button.dataset.pick);renderPicks();renderTable();}
+  if(button.dataset.watchPace!==undefined) {
+    $('pace').value=button.dataset.watchPace;
+    const compared=paceForecasts;
+    if(!await recalculate())return;
+    paceForecasts=compared;renderPaceComparison();
+    $('track').scrollIntoView?.({block:'center'});
+    $('play').focus?.({preventScroll:true});
+    await $('play').onclick();
+  }
   if(button.dataset.restore){
     const note=notes.find(n=>n.id===button.dataset.restore);if(!note)return;
     working=copy(note.race);settings=copy(note.settings);selected=note.pick;excluded=new Set();
@@ -282,6 +327,15 @@ $('noise').addEventListener('input',()=>{$('noise-label').textContent=Number($('
 $('pick').onchange=()=>{selected=Number($('pick').value);renderPicks();renderTable();};
 $('speed').onchange=()=>{track.speed=Number($('speed').value);};
 $('calculate').onclick=recalculate;
+$('compare-pace').onclick=async()=>{
+  if(dirty && !await recalculate())return;
+  paceForecasts=paceScenarios.map(scenario=>({
+    ...scenario, rows:scenario.value===lastSettings.pace
+      ? prediction
+      : runMonteCarlo(lastRace,{...lastSettings,pace:scenario.value})
+  }));
+  renderPaceComparison();
+};
 $('play').onclick=async()=>{
   if(track.running){track.pause();$('play').textContent='▶ 再開';return;}
   if(dirty && !await recalculate())return;
